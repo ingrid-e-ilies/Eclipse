@@ -1,0 +1,56 @@
+name: Datos DGT
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: datos
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar incidencias DGT
+        run: |
+          mkdir -p datos
+          python3 - <<'PY'
+          import json, urllib.request, xml.etree.ElementTree as ET, datetime
+          URL = "https://nap.dgt.es/datex2/v3/dgt/SituationPublication/datex2_v36.xml"
+          req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (Eclipse OSINT)"})
+          raw = urllib.request.urlopen(req, timeout=90).read()
+          root = ET.fromstring(raw)
+          XSI = "{http://www.w3.org/2001/XMLSchema-instance}type"
+          def first(el, name):
+              for x in el.iter():
+                  if x.tag.split("}")[-1] == name and x.text and x.text.strip():
+                      return x.text.strip()
+              return ""
+          DET = ["causeType","accidentType","poorEnvironmentType","vehicleObstructionType","abnormalTrafficType","roadOrCarriagewayOrLaneManagementType"]
+          out = []
+          for r in root.iter():
+              if r.tag.split("}")[-1] != "situationRecord":
+                  continue
+              try:
+                  lat = float(first(r, "latitude")); lng = float(first(r, "longitude"))
+              except ValueError:
+                  continue
+              out.append({
+                  "ty": (r.get(XSI) or "").split(":")[-1],
+                  "lat": round(lat, 5), "lng": round(lng, 5),
+                  "road": first(r, "roadName") or first(r, "roadNumber"),
+                  "pk": first(r, "kilometerPoint"), "prov": first(r, "province"),
+                  "sev": first(r, "severity"),
+                  "det": [v for v in (first(r, n) for n in DET) if v],
+                  "start": first(r, "overallStartTime") or first(r, "situationRecordCreationTime"),
+              })
+          doc = {"t": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "n": len(out), "items": out}
+          json.dump(doc, open("datos/incidencias.json", "w"), ensure_ascii=False, separators=(",", ":"))
+          print(len(out), "incidencias")
+          PY
+      - name: Guardar
+        run: |
+          git config user.name "eclipse-bot"
+          git config user.email "eclipse-bot@users.noreply.github.com"
+          git add datos/incidencias.json
+          git diff --cached --quiet || (git commit -m "Incidencias DGT $(date -u +%H:%M)" && git push)
